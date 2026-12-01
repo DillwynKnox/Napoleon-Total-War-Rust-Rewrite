@@ -79,15 +79,16 @@ pub fn ground_point(p: Vec2) -> Vec3 {
 }
 
 /// Where a ray (e.g. from the mouse cursor) first hits the terrain, by marching along the ray
-/// and refining by bisection. Falls back to the plane y = 0 when no map is loaded.
+/// and refining by bisection. Falls back to the plane y = 0 when no map is loaded. The map is
+/// read once per pick (one lock), not once per sample: a ray into the sky marches all 20 km.
 pub fn pick_ground(ray: Ray3d) -> Option<Vec3> {
-    if !loaded() {
+    let Some(map) = current_map() else {
         let t = ray.intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))?;
         return Some(ray.get_point(t));
-    }
+    };
     let above = |t: f32| {
         let p = ray.get_point(t);
-        p.y - ground_height(Vec2::new(p.x, -p.z))
+        p.y - map.height_at(p.x, -p.z)
     };
     if above(0.0) < 0.0 {
         return None;

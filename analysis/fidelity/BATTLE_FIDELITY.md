@@ -3039,7 +3039,7 @@ the 64-second intro cutscene", and listed "verification needed: read the actual 
   (vfunc `[0]` = unit `+0x378` → `+0x24`). **Several units** are sorted along the drag (`0x00682BA0`, by their
   position projected on the line) and laid side by side, each with `0x0068E5C0` (its own width kept): the next
   unit's centre is the running offset plus half its width (`0x01318038`), the offset then grows by its width plus
-  the gap argument (`param_12`; that it is the 5 m of the minimum above is INFERRED). The group formation
+  the gap between units, an argument of `0x00685BD0` (that it is the 5 m of the minimum above is INFERRED). The group formation
   `0x006A95A0` (stops returning to `0x006A9968`) is a separate path the game runs on its own every frame for a
   unit already in a group, not the drag. Debugger note: under Wine the hardware breakpoints never fire on the
   game's main thread (only on worker threads); software breakpoints do. The order's width reaches the men
@@ -3078,10 +3078,32 @@ the 64-second intro cutscene", and listed "verification needed: read the actual 
   own once it arrived. The setup now sets `hold_position` for every controllable unit.
 - Next: trace the card manager's click handler for the CTRL rule and the box's unit test (`0x005E0750`),
   then port the `0x007FE…` formation code (width, depth, the units' order along the line).
-- Tests: `orders::tests::{units_that_cannot_fire_start_in_melee_mode, a_melee_attack_chases_the_target_until_another_order,
-  a_missile_attack_fires_and_a_unit_that_cannot_fire_does_nothing, only_a_unit_that_can_fire_leaves_melee_mode,
-  a_formed_move_turns_to_its_facing_on_arrival}`, `input::tests::{a_dragged_line_spreads_the_units_along_the_drag,
-  a_short_drag_keeps_the_units_side_by_side}`, `sim::tests` (selection modes).
+- **Review fixes (PR #6):** the results list the player's side first whatever alliance the player is on
+  (`hud::side_results`); the hover pick reads the map once per pick and re-picks only when the cursor or
+  camera moves; the selection drops units no longer on the field after every tick
+  (`BattleSim::prune_selection`), so the toggles, the drag limits and the scripts' `selection(id, false)`
+  see only live units; "on the field" is one rule, `LandUnit::on_field`, used by the selection, the
+  picks, `order_attack` (which refuses a target off the field) and the melee chase; a melee attack and
+  its charge end once the target is off the field (`Battle::end_lost_melee_attacks`, PROVISIONAL: when
+  the original ends it is not traced). Tagged PROVISIONAL, not traced: "Change Melee" sent with
+  `bool1` = the new mode for events 0x2A / 0x2B; `order_attack` setting `hold_position`; melee mode not
+  stopping fire at will (only the attack order reads it). `state_hash` now covers `melee_mode`,
+  `melee_target`, `arrival_facing` and `formation_file_spacing`.
+- Tests: `ntw_sim` `orders::tests::{units_that_cannot_fire_start_in_melee_mode,
+  a_melee_attack_chases_the_target_until_another_order, a_missile_attack_fires_and_a_unit_that_cannot_fire_does_nothing,
+  an_attack_on_a_unit_off_the_field_is_refused, a_melee_attack_ends_when_its_target_leaves_the_field,
+  only_a_unit_that_can_fire_leaves_melee_mode, a_formed_move_turns_to_its_facing_on_arrival,
+  a_dragged_width_reforms_the_unit_within_its_limits, no_man_jumps_when_his_unit_turns,
+  a_standing_unit_turned_walks_its_men_to_their_nearest_slots, a_moving_units_turn_leaves_its_men_to_the_march,
+  an_about_turn_on_arrival_crosses_no_man_through_the_block}`; `napoleon`
+  `input::tests::{a_dragged_line_lays_the_units_side_by_side_in_their_order_along_it,
+  one_dragged_unit_takes_the_drags_length_as_its_width}`, `sim::tests::{selection_modes,
+  the_players_side_decides_the_win_and_the_ais_side, only_the_first_two_sides_are_player_sides}`,
+  `hud::order_tests::{a_toggle_button_switches_the_whole_selection_one_way, a_destroyed_unit_leaves_the_selection,
+  the_results_list_the_players_side_first}`, `setup::tests::the_players_units_hold_their_position`,
+  `battle_ai::tests::the_ai_plays_the_side_that_is_not_the_players`; `ntw_formats`
+  `the_player_army_can_be_looked_for_in_the_first_alliances`; `ntw_script`
+  `the_melee_button_shows_the_selections_melee_mode`.
 
 ### 59.9 Selection and mouse-over markers (2026-11-25; static, CONFIRMED unless tagged)
 

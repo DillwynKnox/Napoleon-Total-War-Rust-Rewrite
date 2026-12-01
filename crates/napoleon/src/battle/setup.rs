@@ -1167,6 +1167,18 @@ mod tests {
         assert!(thinned.battle.units.iter().zip(&full.battle.units).any(|(u, f)| u.men < f.men), "0.75 thins the slice");
     }
 
+    /// The player's units wait for orders (they used to walk off on the model's advance after
+    /// every order); the AI's units do not hold (PR #6 review: not tested).
+    #[test]
+    fn the_players_units_hold_their_position() {
+        let db = GameDatabase::test_fixture();
+        let sim = build_battle(&db, &SetupData::default(), FIRST_SEED);
+        let (mine, theirs): (Vec<_>, Vec<_>) = sim.battle.units.iter().zip(sim.infos()).partition(|(_, i)| i.controllable);
+        assert!(!mine.is_empty() && !theirs.is_empty());
+        assert!(mine.iter().all(|(u, _)| u.hold_position), "every player unit holds");
+        assert!(theirs.iter().all(|(u, _)| !u.hold_position), "the AI's units do not");
+    }
+
     /// The real France vs Austria slice, run headless (no window) from the player's install.
     /// Skipped (passes) when the game is not installed. Checks that the musket units really
     /// shoot with real data and that the battle still ends.

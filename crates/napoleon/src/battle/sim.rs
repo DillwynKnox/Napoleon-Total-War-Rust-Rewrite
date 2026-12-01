@@ -7,11 +7,6 @@ use ntw_sim::battle::model::{Battle, LandUnit};
 use ntw_sim::battle::speed::BattleSpeed;
 use ntw_sim::battle::victory::{Outcome, VictoryRules};
 
-/// A unit that can still take orders: men left, active and not gone off the field.
-pub fn on_field(u: &LandUnit) -> bool {
-    u.men > 0 && u.active && !u.left_field
-}
-
 /// How a selection change combines with the current selection ([`BattleSim::select`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectMode {
@@ -236,6 +231,14 @@ impl BattleSim {
         self.selection.contains(&id)
     }
 
+    /// Drops the selected units no longer on the field ([`LandUnit::on_field`]: destroyed, routed
+    /// off or held back): run after every tick, so the orders, the HUD and the scripts'
+    /// `selection(id, false)` only ever see units that can take orders.
+    pub fn prune_selection(&mut self) {
+        let battle = &self.battle;
+        self.selection.retain(|&id| battle.unit_index(id).is_some_and(|i| battle.units[i].on_field()));
+    }
+
     /// Changes the selection (the one writer). Units the player does not control and units no
     /// longer on the field are dropped; each unit is kept once.
     pub fn select(&mut self, ids: &[u32], mode: SelectMode) {
@@ -252,7 +255,7 @@ impl BattleSim {
             }
         }
         for &id in ids {
-            let on_field = self.battle.unit_index(id).is_some_and(|i| on_field(&self.battle.units[i]));
+            let on_field = self.battle.unit_index(id).is_some_and(|i| self.battle.units[i].on_field());
             if on_field && self.info_of(id).is_some_and(|i| i.controllable) && !self.selection.contains(&id) {
                 self.selection.push(id);
             }

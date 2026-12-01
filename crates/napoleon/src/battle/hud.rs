@@ -263,6 +263,25 @@ fn set_str(s: &mut String, v: &str) {
 /// lists keep their buffers, so a frame allocates nothing when no name or unit changed). Every
 /// field is set: the destructuring patterns name them all, so a new fact does not compile until it
 /// is filled here.
+/// The results per side, the player's first (`BattleHudFacts::results`; `PostBattleInfo` takes
+/// `teams[1]` as the human player). `set_flag` writes a faction's flag folder.
+fn side_results(results: &mut Vec<HudSideResult>, sim: &BattleSim, mut set_flag: impl FnMut(&mut String, &str)) {
+    results.resize_with(2, HudSideResult::default);
+    for (r, side) in results.iter_mut().zip([sim.player_side(), sim.enemy_side()]) {
+        let t = victory::totals(&sim.battle, side);
+        let side = usize::from(side);
+        let HudSideResult { name, faction, flag, men_start, men_alive, kills, units_start, units_left } = r;
+        set_str(name, &sim.side_names[side]);
+        set_str(faction, &sim.side_factions[side]);
+        set_flag(flag, faction);
+        *men_start = t.men_start;
+        *men_alive = t.men_alive;
+        *kills = t.kills;
+        *units_start = t.units_start;
+        *units_left = t.units_fighting;
+    }
+}
+
 fn refresh_facts(out: &mut BattleHudFacts, hud: &mut BattleHud, sim: &BattleSim, db: &ntw_data::GameDatabase) {
     let b = &sim.battle;
     let BattleHudFacts { phase, elapsed_s, total_s, speed, units, naval, player_won, results, battle_name, player_faction, player_flag, balance } = out;
@@ -332,20 +351,8 @@ fn refresh_facts(out: &mut BattleHudFacts, hud: &mut BattleHud, sim: &BattleSim,
         *melee_mode = u.melee_mode;
     }
     units.truncate(n);
-    results.resize_with(2, HudSideResult::default);
-    for (side, r) in results.iter_mut().enumerate() {
-        let t = victory::totals(b, side as u8);
-        let HudSideResult { name, faction, flag, men_start, men_alive, kills, units_start, units_left } = r;
-        set_str(name, &sim.side_names[side]);
-        set_str(faction, &sim.side_factions[side]);
-        set_str(flag, flag_of(&mut hud.flags, db, &sim.side_factions[side]));
-        *men_start = t.men_start;
-        *men_alive = t.men_alive;
-        *kills = t.kills;
-        *units_start = t.units_start;
-        *units_left = t.units_fighting;
-    }
-    let (mine, theirs) = (results[usize::from(sim.player_side())].men_alive as f32, results[usize::from(sim.enemy_side())].men_alive as f32);
+    side_results(results, sim, |flag, faction| set_str(flag, flag_of(&mut hud.flags, db, faction)));
+    let (mine, theirs) = (results[0].men_alive as f32, results[1].men_alive as f32);
     *phase = match sim.phase() {
         BattlePhase::Deployment => HudPhase::Deployment,
         BattlePhase::Conflict => HudPhase::Conflict,
@@ -671,6 +678,8 @@ fn order(sim: &mut BattleSim, name: &str, arg: Option<bool>) {
         // The melee button (`BCQ_MULTIPLE_SELECTION_ORDER_CHANGE_MELEE_MODE`, `Battle::order_melee_mode`).
         "Current_Selection_Enable_Melee" => {
             let on = toggle(all(sim, |u| u.melee_mode));
+            // PROVISIONAL: the scripts hear "Change Melee" with `bool1` = the new mode; how the exe's
+            // events 0x2A / 0x2B reach the scripts, and with what argument, is not traced.
             for &id in &ids {
                 if sim.battle.order_melee_mode(id, on) {
                     sim.script_events.push(super::ScriptEvent::Command { name: "Change Melee", unit: Some(id), bool1: on });
@@ -998,5 +1007,60 @@ mod order_tests {
         sim.battle.units[0].hold_position = true;
         order(&mut sim, "Current_Selection_Runs", None);
         assert!(!sim.battle.units[0].running);
+    }
+
+    /// `sim()` with a second controllable unit (id 3), both selected.
+    fn two_selected() -> BattleSim {
+        let mut sim = sim();
+        sim.add_unit(LandUnit::new(3, 0, 100, (0.0, 20.0)), UnitInfo { id: 3, controllable: true, ..UnitInfo::default() });
+        sim.select(&[1, 3], SelectMode::Replace);
+        sim
+    }
+
+    /// A toggle button with no argument switches the whole selection one way: on unless every
+    /// selected unit is on already (PR #6 review: not tested).
+    #[test]
+    fn a_toggle_button_switches_the_whole_selection_one_way() {
+        let mut sim = two_selected();
+        sim.battle.units[0].fire_at_will = true;
+        sim.battle.units[2].fire_at_will = false;
+        order(&mut sim, "Fire_At_Will", None);
+        assert!(sim.battle.units[0].fire_at_will && sim.battle.units[2].fire_at_will, "mixed: all on");
+        order(&mut sim, "Fire_At_Will", None);
+        assert!(!sim.battle.units[0].fire_at_will && !sim.battle.units[2].fire_at_will, "all on: all off");
+        (sim.battle.units[0].melee_mode, sim.battle.units[2].melee_mode) = (false, true);
+        order(&mut sim, "Current_Selection_Enable_Melee", None);
+        assert!(sim.battle.units[0].melee_mode && sim.battle.units[2].melee_mode, "mixed: all in melee mode");
+    }
+
+    /// A destroyed unit leaves the selection after the tick, so the toggles count only the
+    /// survivors and the scripts hear it deselected (PR #6 review: the selection was never pruned).
+    #[test]
+    fn a_destroyed_unit_leaves_the_selection() {
+        let mut sim = two_selected();
+        sim.battle.units[0].fire_at_will = true;
+        sim.battle.units[2].men = 0;
+        sim.prune_selection();
+        assert_eq!(sim.selection(), [1]);
+        order(&mut sim, "Fire_At_Will", None);
+        assert!(!sim.battle.units[0].fire_at_will, "the survivor alone decides the toggle");
+        assert!(sim.script_events.iter().all(|e| !matches!(e, super::super::ScriptEvent::Command { unit: Some(3), .. })), "no order for the dead unit");
+    }
+
+    /// The results list the player's side first, whichever alliance the player is on
+    /// (`PostBattleInfo` takes `teams[1]` as the human player; PR #6 review).
+    #[test]
+    fn the_results_list_the_players_side_first() {
+        let mut sim = sim();
+        sim.side_names = ["Alliance one".into(), "Alliance two".into()];
+        sim.side_factions = ["france".into(), "austria".into()];
+        sim.battle.units[1].max_men = 250;
+        let mut results = Vec::new();
+        super::side_results(&mut results, &sim, super::set_str);
+        assert_eq!((results[0].name.as_str(), results[1].faction.as_str()), ("Alliance one", "austria"));
+        sim.set_player_side(1);
+        super::side_results(&mut results, &sim, super::set_str);
+        assert_eq!((results[0].name.as_str(), results[0].flag.as_str(), results[1].name.as_str()), ("Alliance two", "austria", "Alliance one"));
+        assert_eq!((results[0].men_start, results[1].men_start), (250, 100), "each side's own men");
     }
 }

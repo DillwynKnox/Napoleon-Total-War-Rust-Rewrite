@@ -118,6 +118,9 @@ pub struct MouseDrag {
     /// The unit under the mouse this frame (any side, on the battlefield, not over the HUD): its
     /// men show the mouse-over marker (`selection_markers`).
     pub hovered: Option<u32>,
+    /// The ground under the cursor for [`Self::hovered`], with the cursor and camera it was picked
+    /// for: re-picked only when either moves (a pick into the sky marches 20 km of terrain).
+    hover_ground: Option<(Vec2, GlobalTransform, Option<Vec2>)>,
     /// While the right button drags out a line in the battle: the places the release would order
     /// ([`formation_plan`]), shown by [`order_preview`]; empty otherwise.
     pub preview: Vec<LinePlace>,
@@ -170,10 +173,15 @@ pub fn mouse(
     };
     // The unit under the mouse (the original marks the hovered soldier's unit, `0x00789BD0`;
     // ours picks as a click does, PROVISIONAL).
-    drag.hovered = cursor
-        .filter(|_| !over_hud)
-        .and_then(ground_at)
-        .and_then(|p| unit_near(&sim, p, |_, u| super::sim::on_field(u)));
+    let hover_ground = cursor.filter(|_| !over_hud).and_then(|c| match drag.hover_ground {
+        Some((at, from, ground)) if at == c && from == *camera_transform => ground,
+        _ => {
+            let ground = ground_at(c);
+            drag.hover_ground = Some((c, *camera_transform, ground));
+            ground
+        }
+    });
+    drag.hovered = hover_ground.and_then(|p| unit_near(&sim, p, |_, _| true));
 
     // A press whose release was missed (the button let go while the battle was not updating, or
     // outside the window) is dropped.
@@ -328,7 +336,7 @@ fn group_destinations(sim: &BattleSim, ids: &[u32], point: Vec2) -> Vec<(u32, Ve
     let positions: Vec<(u32, Vec2)> = ids
         .iter()
         .filter_map(|&id| sim.battle.unit_index(id).map(|i| (id, &sim.battle.units[i])))
-        .filter(|(_, u)| super::sim::on_field(u))
+        .filter(|(_, u)| u.on_field())
         .map(|(id, u)| (id, Vec2::from(u.position)))
         .collect();
     if positions.is_empty() {
@@ -359,7 +367,7 @@ fn order_formation(sim: &mut BattleSim, ids: &[u32], start: Vec2, end: Vec2, cam
 fn plan_stamp(sim: &BattleSim) -> u64 {
     sim.selection().iter().filter_map(|&id| sim.battle.unit_index(id).map(|i| &sim.battle.units[i])).fold(0xcbf2_9ce4_8422_2325, |h, u| {
         let parts = [
-            u32::from(super::sim::on_field(u)),
+            u32::from(u.on_field()),
             u.position.0.to_bits(),
             u.position.1.to_bits(),
             u.men,
@@ -379,7 +387,7 @@ fn formation_plan(sim: &BattleSim, ids: &[u32], start: Vec2, end: Vec2, camera_f
     let units: Vec<LineUnit> = ids
         .iter()
         .filter_map(|&id| sim.battle.unit_index(id).map(|i| (id, &sim.battle.units[i])))
-        .filter(|(id, u)| super::sim::on_field(u) && sim.info_of(*id).is_some())
+        .filter(|(id, u)| u.on_field() && sim.info_of(*id).is_some())
         // The width each forms to on arrival (its line, `LandUnit::formed_width`). Only a unit
         // selected alone may be dragged to a new width (`0x00685BD0` branches on the selection).
         .map(|(id, u)| LineUnit {
@@ -487,7 +495,7 @@ fn units_in_box(sim: &BattleSim, a: Vec2, b: Vec2, to_screen: impl Fn(Vec3) -> O
     sim.battle
         .units
         .iter()
-        .filter(|u| super::sim::on_field(u) && sim.info_of(u.id).is_some_and(|i| i.controllable))
+        .filter(|u| u.on_field() && sim.info_of(u.id).is_some_and(|i| i.controllable))
         .filter(|u| {
             to_screen(super::view::world_of(Vec2::new(u.position.0, u.position.1)))
                 .is_some_and(|p| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y)
@@ -496,12 +504,13 @@ fn units_in_box(sim: &BattleSim, a: Vec2, b: Vec2, to_screen: impl Fn(Vec3) -> O
         .collect()
 }
 
-/// The id of the unit (with men left, accepted by `accept`) closest to `point_m`, within `SELECT_RADIUS_M`.
+/// The id of the unit closest to `point_m`, within `SELECT_RADIUS_M`, that is on the field
+/// ([`LandUnit::on_field`](ntw_sim::battle::model::LandUnit::on_field)) and accepted by `accept`.
 fn unit_near(sim: &BattleSim, point_m: Vec2, accept: impl Fn(&BattleSim, &ntw_sim::battle::model::LandUnit) -> bool) -> Option<u32> {
     sim.battle
         .units
         .iter()
-        .filter(|u| u.men > 0 && accept(sim, u))
+        .filter(|u| u.on_field() && accept(sim, u))
         .map(|u| (u.id, Vec2::new(u.position.0, u.position.1).distance(point_m)))
         .filter(|(_, d)| *d <= SELECT_RADIUS_M)
         .min_by(|a, b| a.1.total_cmp(&b.1))

@@ -241,6 +241,8 @@ pub struct LandUnit {
     /// and any other shoot (`0x006D1280` passes `+0xD98 == 0` as the attack's missile byte to
     /// `0x0055FBE0`, CONFIRMED). Set to "cannot fire" by the state-byte reset `0x005357B0`
     /// ([`Battle::reset_state_bytes`]) and toggled by the melee button ([`Battle::order_melee_mode`]).
+    /// PROVISIONAL: only the attack order reads it here; whether melee mode also stops fire at will
+    /// (or any other shooting) in the original is not traced.
     pub melee_mode: bool,
     /// The enemy a melee attack order chases ([`Battle::order_attack`]); any other order clears it
     /// ([`LandUnit::set_destination`]).
@@ -349,6 +351,12 @@ pub struct LandUnit {
 }
 
 impl LandUnit {
+    /// A unit that can still take orders or be attacked: men left, active and not gone off the
+    /// field. The one rule the selection, the attack orders and the melee chase share.
+    pub fn on_field(&self) -> bool {
+        self.men > 0 && self.active && !self.left_field
+    }
+
     /// Installs a move order to `dest`, or clears it with `None`: the one path every order source
     /// writes `destination` by. Every install starts a new timed move, also one re-issued to the
     /// same point (`0x00659520` zeroes the order's elapsed time `+0x43C` on each install). A pending
@@ -1136,6 +1144,7 @@ impl Battle {
         for idx in 0..self.units.len() {
             self.update_unit(idx, tick);
         }
+        self.end_lost_melee_attacks();
         self.tick = self.tick.wrapping_add(1);
     }
 
@@ -1995,6 +2004,12 @@ impl Battle {
             h.u32(u.march.reslot_in);
             // The facing of the last lay-out: a turn away from it re-slots (`LandUnit::reslot_tick`).
             h.u32(u.march.laid_facing.to_bits());
+            // The player's orders on the unit: melee mode and its attack, the dragged line's facing and
+            // file spacing (`Battle::order_attack`, `Battle::order_move_formed`).
+            h.u32(u.melee_mode as u32);
+            h.u32(u.melee_target.unwrap_or(u32::MAX));
+            h.u32(u.arrival_facing.map_or(u32::MAX, f32::to_bits));
+            h.u32(u.formation_file_spacing.to_bits());
             // The idle reform gate's state (`march::LandUnit::idle_gate`).
             h.u32(u.march.in_place_at);
             h.u32(u.march.idle_reformed as u32);

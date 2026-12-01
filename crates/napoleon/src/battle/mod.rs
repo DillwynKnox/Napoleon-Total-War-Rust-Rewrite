@@ -239,6 +239,8 @@ fn tick_battle(mut sim: ResMut<BattleSim>, mut fx: ResMut<VolleyFx>) {
             }
         }
     }
+    // A unit destroyed, routed off or held back this frame leaves the selection.
+    sim.prune_selection();
     // Forget volleys that have faded (or that belong to a battle that was restarted with the test key F8).
     let now = sim.battle.time_seconds();
     fx.recent.retain(|(t, _)| *t <= now && now - *t <= VOLLEY_FX_SECONDS);

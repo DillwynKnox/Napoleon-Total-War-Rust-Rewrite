@@ -1,6 +1,6 @@
-//! The battle AI hook: `ntw_ai` controls the non-player army (side 1) in the battle.
+//! The battle AI hook: `ntw_ai` controls the non-player army (`BattleSim::enemy_side`) in the battle.
 //!
-//! `--ai on|off` (default on). With `off`, side 1 uses the model's own PLACEHOLDER default
+//! `--ai on|off` (default on). With `off`, that side uses the model's own PLACEHOLDER default
 //! behaviour (advance on the nearest enemy and fire at will).
 //!
 //! The AI runs in `FixedPreUpdate`, i.e. right before each 0.1 s model tick in `FixedUpdate`,
@@ -169,4 +169,32 @@ fn ai_harness(
     }
     let ai = state.and_then(|s| s.ai.alliance(s.side).map(|a| a.status())).unwrap_or_default();
     info!("AI trace t={t:.0}s: {} | {ai}", parts.join(" | "));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use ntw_sim::battle::fatigue::KvFatigue;
+    use ntw_sim::battle::model::{Battle, LandUnit};
+    use ntw_sim::battle::morale::KvMorale;
+
+    /// The AI plays the side that is not the player's, and a new AI takes over when the player's
+    /// side changes (PR #6 review: not tested).
+    #[test]
+    fn the_ai_plays_the_side_that_is_not_the_players() {
+        let mut sim = BattleSim::new(Battle::new(1, KvMorale::default(), KvFatigue::default()), 1);
+        for (id, side) in [(1, 0), (2, 1)] {
+            sim.add_unit(LandUnit::new(id, side, 100, (0.0, 100.0 * f32::from(side))), crate::battle::UnitInfo { id, ..Default::default() });
+        }
+        sim.battle.deploying = false;
+        let mut world = World::new();
+        world.insert_resource(AiSettings { enabled: true });
+        world.insert_resource(sim);
+        world.run_system_once(run_ai).unwrap();
+        assert_eq!(world.resource::<AiState>().side, 1);
+        world.resource_mut::<BattleSim>().set_player_side(1);
+        world.run_system_once(run_ai).unwrap();
+        assert_eq!(world.resource::<AiState>().side, 0);
+    }
 }

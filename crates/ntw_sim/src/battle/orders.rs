@@ -149,7 +149,7 @@ impl Battle {
         let (Some(i), Some(t)) = (self.unit_index(id), self.unit_index(target)) else {
             return false;
         };
-        if self.units[i].side == self.units[t].side {
+        if self.units[i].side == self.units[t].side || !self.units[t].on_field() {
             return false;
         }
         if !self.units[i].melee_mode {
@@ -162,6 +162,8 @@ impl Battle {
         u.set_destination(None);
         u.fire_target = None;
         u.melee_target = Some(target);
+        // PROVISIONAL: the attack holds the unit once the chase ends, as `order_attack_unit` does;
+        // whether `0x0055FBE0` sets the hold is not traced.
         u.hold_position = true;
         u.charging = true;
         true
@@ -193,7 +195,22 @@ impl Battle {
         let e = &self.units[t];
         let stop = super::model::MELEE_CONTACT_RANGE * super::model::ADVANCE_STOP_FRACTION;
         let (dx, dy) = (e.position.0 - u.position.0, e.position.1 - u.position.1);
-        (e.men > 0 && e.active && !e.left_field && !u.in_melee && dx * dx + dy * dy > stop * stop).then_some(t)
+        (e.on_field() && !u.in_melee && dx * dx + dy * dy > stop * stop).then_some(t)
+    }
+
+    /// Ends each melee attack ([`Self::order_attack`]) whose target is no longer on the field
+    /// ([`LandUnit::on_field`]: destroyed, routed off or held back), and its charge with it, so
+    /// the next contact is no charge and morale no longer sees one. Run after each tick.
+    /// PROVISIONAL: when the original ends the order on a lost target is not traced.
+    pub(super) fn end_lost_melee_attacks(&mut self) {
+        for i in 0..self.units.len() {
+            let Some(target) = self.units[i].melee_target else { continue };
+            if !self.unit_index(target).is_some_and(|t| self.units[t].on_field()) {
+                let u = &mut self.units[i];
+                u.melee_target = None;
+                u.charging = false;
+            }
+        }
     }
 
     /// Ends a charge (clears `charging`). Returns false if `id` is unknown.
@@ -376,6 +393,39 @@ mod tests {
         assert!(!b.order_attack(1, 2), "no weapon to fire");
         let u = &b.units[0];
         assert_eq!((u.fire_target, u.melee_target, u.destination), (None, None, None));
+    }
+
+    /// A unit off the field (routed off, held back, destroyed) cannot be attacked: in melee mode
+    /// no chase starts, out of it no fire target is set (PR #6 review).
+    #[test]
+    fn an_attack_on_a_unit_off_the_field_is_refused() {
+        for off in [|u: &mut LandUnit| u.left_field = true, |u: &mut LandUnit| u.active = false, |u: &mut LandUnit| u.men = 0] {
+            let mut b = battle();
+            b.reset_state_bytes(0);
+            off(&mut b.units[1]);
+            assert!(!b.order_attack(1, 2), "melee attack");
+            b.units[0].missile = Some(musket());
+            b.units[0].ammunition = 5;
+            b.units[0].melee_mode = false;
+            assert!(!b.order_attack(1, 2), "missile attack");
+            let u = &b.units[0];
+            assert_eq!((u.fire_target, u.melee_target, u.charging), (None, None, false));
+        }
+    }
+
+    /// A melee attack ends with its charge once its target is off the field: the next contact is
+    /// no charge (PR #6 review).
+    #[test]
+    fn a_melee_attack_ends_when_its_target_leaves_the_field() {
+        let mut b = battle();
+        b.reset_state_bytes(0);
+        b.units[1].hold_position = true;
+        assert!(b.order_attack(1, 2));
+        b.step();
+        assert_eq!((b.units[0].melee_target, b.units[0].charging), (Some(2), true), "the attack stays on");
+        b.units[1].men = 0;
+        b.step();
+        assert_eq!((b.units[0].melee_target, b.units[0].charging), (None, false));
     }
 
     /// One unit dragged out alone takes the drag's width with its move order (`0x0068E610`): its
