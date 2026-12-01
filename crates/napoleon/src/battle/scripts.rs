@@ -24,7 +24,7 @@ use super::{BattlePhase, BattleSim, UnitInfo};
 /// is set (`steal_input_focus` / `release_input_focus`) the shortcuts but quit and end_battle are
 /// off. Kept here, not applied to the HUD at once, as a script may take the keys while it loads,
 /// before the HUD exists. Reset on entering a battle.
-#[derive(Resource, Default, Debug)]
+#[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct ScriptKeys {
     pub escape: bool,
     pub input: bool,
@@ -120,11 +120,21 @@ pub fn tick(world: &mut World) {
     }
 }
 
-/// A script's advice request, on the battle's advisor and its speech.
+/// A script's advice request, on the battle's advisor and its speech. Without the audio plugin
+/// (no [`crate::audio::AdviceSpeech`], e.g. a headless app) the advice is shown without its speech
+/// (logged once): a speech nothing plays would never end, and `cutscene:wait_for_advisor` would
+/// wait forever.
 fn advise(world: &mut World, f: impl FnOnce(&mut super::advisor::Advisor, &mut crate::audio::AdviceSpeech)) {
+    static NO_SPEECH_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let had_speech = world.contains_resource::<crate::audio::AdviceSpeech>();
+    if !had_speech && !NO_SPEECH_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        warn!("Battle script: no audio (AdviceSpeech); the advisor's advice is shown without its speech");
+    }
     let mut speech = world.remove_resource::<crate::audio::AdviceSpeech>().unwrap_or_default();
     f(&mut world.get_resource_or_insert_with(super::advisor::Advisor::default), &mut speech);
-    world.insert_resource(speech);
+    if had_speech {
+        world.insert_resource(speech);
+    }
 }
 
 fn step(s: &mut BattleScripts, sim: &mut BattleSim, advice_playing: bool) -> Vec<BattleScriptRequest> {
@@ -359,5 +369,26 @@ pub fn leave(world: &mut World) {
     world.remove_resource::<super::advisor::Advisor>();
     if let Some(mut speech) = world.get_resource_mut::<crate::audio::AdviceSpeech>() {
         speech.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A headless app (no audio plugin): a script's advice still reaches the window, and no speech
+    /// resource is left behind that nothing drives (it would stay "playing" and hold
+    /// `cutscene:wait_for_advisor` forever).
+    #[test]
+    fn advice_without_audio_is_shown_without_a_speech() {
+        let mut world = World::new();
+        advise(&mut world, |a, s| a.show(s, "HB_Test", "message"));
+        assert!(!world.contains_resource::<crate::audio::AdviceSpeech>(), "no undriven speech");
+        let told = world.resource_mut::<super::super::advisor::Advisor>().take_for_hud();
+        assert!(matches!(told.as_slice(), [super::super::advisor::ToHud::Show { key, .. }] if key == "HB_Test"));
+        // With the audio, the speech is asked for and kept.
+        world.init_resource::<crate::audio::AdviceSpeech>();
+        advise(&mut world, |a, s| a.show(s, "HB_Test", "message"));
+        assert!(world.resource::<crate::audio::AdviceSpeech>().playing());
     }
 }

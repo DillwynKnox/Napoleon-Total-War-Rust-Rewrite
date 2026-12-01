@@ -1032,8 +1032,8 @@ index (`battle:buildings():item(2)` = the town hall). Now:
   view the scripts set, else the battle file's start view — the cutscenes save and restore it.
 - `battle:ui_component(name):set_visible(b)` shows/hides that HUD component (menu_bar, veneer_DY; the radar stays hidden).
 - `controller:guard_mode(b)` = hold position (PROVISIONAL meaning).
-- Input and escape-key capture are done (§59.7); contextual advice, the advisor window and camera locks are known
-  no-ops (not logged).
+- Input and escape-key capture are done (§59.7), and so is the advisor window with its speech (§59.8);
+  contextual advice and camera locks are known no-ops (not logged).
 Result: no UNKNOWN stubs left in any shipped script; errors only in the tutorial (TUT_Land, it needs map markers).
 Orders the model still ignores (counts over all battles): `select_deployable_object` 44 (deployables),
 `perform_special_ability` 30 (formations, unlimber, …), `skirmish` 21, `defend_building` 2, `change_shot_type` 1,
@@ -3037,8 +3037,9 @@ this the engine calls were stubs, so ESC opened the menu instead of skipping, an
   (`+0x28208`) exists and its current sound (`+0x28050`) is gone or not playing (vfunc `+0x64`). Ours: the
   script host counts an advice as playing from the call until the game has taken it and reported its speech
   (`BattleScriptHost::advice_finished`); the speech is `crate::audio::AdviceSpeech`, which counts a speech just
-  asked for as playing until the audio has tried it, and stops one no audio output takes (else a cutscene would
-  wait forever without a sound device; logged once). PROVISIONAL: the speech plays in the speech group at volume
+  asked for as playing until the audio has tried it, and stops one no audio output takes, or one it stops taking
+  (no samples pulled for 2 s: the device lost mid-speech), else a cutscene would wait forever (logged once). An
+  app without the audio plugin shows the advice without its speech (logged once). PROVISIONAL: the speech plays in the speech group at volume
   1 (`SS_<LANG>_LAND_BATTLE_ADVISOR_VOLUME` not applied).
 - **`battle:close_advisor()`** (`0x0063D670`) and the window's close button (`BattleUI.DismissCurrentAdvice`,
   `0x007910B0`) both run `0x0076DB70`: the speech stops and the text panel's `CurrentAdviceDismissed()` runs.
@@ -3066,8 +3067,10 @@ this the engine calls were stubs, so ESC opened the menu instead of skipping, an
 - Tests: `ntw_script --test battle_script austerlitz_intro_waits_for_the_advisors_speech` (the shipped script
   holds its second advice while the first speech plays), `an_advice_is_unfinished_until_the_game_has_taken_it`;
   `ntw_script --test battle_advisor` (the original menu bar and advice window show an advice; its close button
-  asks to dismiss it); `ntw_data --test advisor_install -- --ignored` (both tables; the speech files at the path the game uses); `napoleon battle::advisor`
-  tests. In game (Austerlitz): the window shows Napoleon's portrait and each intro line in step with its
+  asks to dismiss it; ESC dismisses a shown advice, then opens the escape menu); `ntw_data --test advisor_install -- --ignored` (both tables; the speech files at the path the game uses); `napoleon battle::advisor`
+  tests, `battle::scripts::tests` (no audio), `audio::tests::an_advice_*` (no device, device lost),
+  `audio::clip::tests::pulled_frames_are_published_as_progress`, `battle::hud::script_key_tests` (the HUD's
+  wiring of `ScriptKeys`). In game (Austerlitz): the window shows Napoleon's portrait and each intro line in step with its
   speech.
 
 ## 60. Rally and Inspire (worker rallyinspire, 2026-11-10)

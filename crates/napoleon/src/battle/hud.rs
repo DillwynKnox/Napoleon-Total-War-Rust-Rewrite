@@ -418,27 +418,46 @@ pub fn keys(
     down.rewind(held.get_pressed().copied(), &[]);
     down.names_into(names);
     let keys = FrameKeys { down: names.as_slice(), held: down.modifiers(), time: time.delta_secs().min(crate::shortcut_keys::MAX_FRAME_TIME) };
-    let (escape, input) = script_keys.map_or((false, false), |k| (k.escape, k.input));
-    let script_held: &[&str] = if escape { &["ESCAPE"] } else { &[] };
+    let script = script_keys.map_or_else(super::scripts::ScriptKeys::default, |k| *k);
     let hud = &mut *hud;
-    if hud.input_stolen != input {
-        hud.shortcuts.steal_input(input, STEAL_INPUT_KEEPS);
-        hud.input_stolen = input;
-    }
     let mut sim = sim;
+    let mut script_event = |e| {
+        if let Some(sim) = sim.as_mut() {
+            sim.script_events.push(e);
+        }
+    };
+    poll_keys(&hud.host, &mut hud.shortcuts, &mut hud.input_stolen, keys, script, &mut script_event, &mut |func, t| camera.press(func, t));
+    log_errors(&hud.host);
+}
+
+/// One frame's shortcut poll under the battle scripts' hold on the keyboard (`script`):
+/// `steal_input_focus` switches the bindings off (applied when it changes; `input_stolen` is what
+/// was last applied), and while they hold ESCAPE its release goes to them as
+/// [`super::ScriptEvent::EscapeReleased`] instead of pressing `escape_menu`.
+fn poll_keys(
+    host: &UiScriptHost,
+    shortcuts: &mut ShortcutMachine,
+    input_stolen: &mut bool,
+    keys: FrameKeys,
+    script: super::scripts::ScriptKeys,
+    script_event: &mut dyn FnMut(super::ScriptEvent),
+    camera: &mut dyn FnMut(&str, f32),
+) {
+    if *input_stolen != script.input {
+        shortcuts.steal_input(script.input, STEAL_INPUT_KEEPS);
+        *input_stolen = script.input;
+    }
+    let script_held: &[&str] = if script.escape { &["ESCAPE"] } else { &[] };
     // The script object's handler acts on the stolen key-up only (`0x0064C5A0`). As in the exe,
     // the walk sends that up on the hold's second frame (ESCAPE's binding does not repeat), or on
     // the key's release, and it decides "stolen" when it sends it, so a key held across the steal
     // goes up to the scripts (`0x00ED76E0`).
     let mut script_key = |key: &str, down: bool| {
-        if key == "ESCAPE" && !down
-            && let Some(sim) = sim.as_mut()
-        {
-            sim.script_events.push(super::ScriptEvent::EscapeReleased);
+        if key == "ESCAPE" && !down {
+            script_event(super::ScriptEvent::EscapeReleased);
         }
     };
-    ui_battle::keys(&hud.host, &mut hud.shortcuts, keys, script_held, &mut script_key, &mut |func, t| camera.press(func, t));
-    log_errors(&hud.host);
+    ui_battle::keys(host, shortcuts, keys, script_held, &mut script_key, camera);
 }
 
 /// The funcs the battle scripts' `steal_input_focus` leaves on (CONFIRMED, the names
@@ -1015,5 +1034,63 @@ mod order_tests {
         sim.battle.units[0].hold_position = true;
         order(&mut sim, "Current_Selection_Runs", None);
         assert!(!sim.battle.units[0].running);
+    }
+}
+
+#[cfg(test)]
+mod script_key_tests {
+    use super::{FrameKeys, ShortcutMachine, UiScriptHost, poll_keys, ui_battle};
+    use crate::battle::ScriptEvent;
+    use crate::battle::scripts::ScriptKeys;
+    use ntw_formats::default_keys::{Held, Shortcuts};
+    use ntw_script::ScriptSource;
+    use ntw_script::ui::FrontEndFacts;
+
+    const KEYS: &str = r#"<shortcuts version="32">
+  <mode>battle</mode>
+  <keyset name="fps">
+    <category name="battle">
+      <group name="g" order="1">
+        <func name="step_fwd"><key>W</key></func>
+        <func name="quit"><key>Q</key></func>
+        <func name="escape_menu"><key>ESCAPE</key></func>
+      </group>
+    </category>
+  </keyset>
+  <mappings>
+    <mode name="battle">
+      <func name="step_fwd" component="camera"/>
+      <func name="quit" component="camera"/>
+      <func name="escape_menu" component="root"/>
+    </mode>
+  </mappings>
+</shortcuts>"#;
+
+    /// The battle's wiring of [`ScriptKeys`]: `steal_input_focus` switches the bindings off but
+    /// `quit` / `end_battle`, and back on when released; while the scripts hold ESCAPE its
+    /// release reaches them as [`ScriptEvent::EscapeReleased`] (once per tap), and not after.
+    #[test]
+    fn script_keys_take_the_bindings_and_escape() {
+        let host = UiScriptHost::new(ScriptSource::empty(), ntw_formats::loc::Localisation::new(), FrontEndFacts::default(), (100.0, 100.0), ntw_sim::limits::GameLimits::default()).unwrap();
+        ui_battle::install(&host, ScriptSource::empty()).unwrap();
+        let mut machine = ShortcutMachine::new(Shortcuts::parse(KEYS.as_bytes()).unwrap().mode_bindings("battle"));
+        let mut stolen = false;
+        let mut tap = |key: &'static str, script: ScriptKeys| {
+            let (mut events, mut funcs) = (Vec::new(), Vec::new());
+            for down in [&[key][..], &[]] {
+                let keys = FrameKeys { down, held: Held { ctrl: false, shift: false, alt: false }, time: 0.1 };
+                poll_keys(&host, &mut machine, &mut stolen, keys, script, &mut |e| events.push(e), &mut |f, _| funcs.push(f.to_owned()));
+            }
+            (events, funcs)
+        };
+        let none = ScriptKeys::default();
+        let taken = ScriptKeys { escape: true, input: true };
+        assert_eq!(tap("W", none), (vec![], vec!["step_fwd".to_owned()]));
+        assert_eq!(tap("W", taken), (vec![], vec![]), "the input is taken");
+        assert_eq!(tap("Q", taken), (vec![], vec!["quit".to_owned()]), "quit stays on");
+        assert_eq!(tap("ESCAPE", taken), (vec![ScriptEvent::EscapeReleased], vec![]));
+        assert_eq!(tap("ESCAPE", ScriptKeys { escape: true, input: false }).0, [ScriptEvent::EscapeReleased]);
+        assert_eq!(tap("W", none), (vec![], vec!["step_fwd".to_owned()]), "released");
+        assert_eq!(tap("ESCAPE", none).0, [], "no longer the scripts'");
     }
 }

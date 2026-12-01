@@ -28,6 +28,9 @@ pub struct VoiceControl {
     stop: AtomicBool,
     /// Set by the audio thread when the sound has ended.
     finished: AtomicBool,
+    /// Output frames the audio thread has pulled, published every [`PROGRESS_FRAMES`] (and on the
+    /// first): a voice whose count stops moving is no longer being played (the output is gone).
+    progress: AtomicU32,
 }
 
 impl VoiceControl {
@@ -67,7 +70,16 @@ impl VoiceControl {
     pub fn is_finished(&self) -> bool {
         self.finished.load(Ordering::Relaxed)
     }
+
+    /// The output frames pulled so far, as last published ([`VoiceSource`]); wraps.
+    pub fn progress(&self) -> u32 {
+        self.progress.load(Ordering::Relaxed)
+    }
 }
+
+/// How often (in output frames) the audio thread publishes [`VoiceControl::progress`]: about
+/// 23 ms at 44.1 kHz, one atomic store per block rather than per frame.
+const PROGRESS_FRAMES: u32 = 1024;
 
 /// Sample frame `i` of interleaved samples as (left, right) (mono on both sides); `None` past the
 /// end. Generic, so each sample type gets its own monomorphic copy (no dynamic dispatch per frame
@@ -180,6 +192,8 @@ pub struct VoiceSource {
     silence: u64,
     /// Frame index within the file (for loop regions).
     frame: u64,
+    /// Output frames pulled (for [`VoiceControl::progress`]); wraps.
+    played: u32,
     /// The right sample of the current output frame, when the left one was just returned.
     pending_right: Option<f32>,
     ended: bool,
@@ -205,7 +219,7 @@ impl VoiceSource {
             ClipData::Live(f) => (Feed::Live(f.clone()), f.channels() as usize, f.sample_rate()),
         };
         let silence = (clip.delay.max(0.0) * rate as f32) as u64;
-        Self { clip, feed, in_channels: ch, rate, silence, frame: 0, pending_right: None, ended: false, filters: [LowPass::default(); 2], filter_cutoff: 1.0 }
+        Self { clip, feed, in_channels: ch, rate, silence, frame: 0, played: 0, pending_right: None, ended: false, filters: [LowPass::default(); 2], filter_cutoff: 1.0 }
     }
 
     /// The next input frame (up to 2 channels), handling loops. `None` at the end.
@@ -307,6 +321,10 @@ impl Iterator for VoiceSource {
             }
         }
         let (l, r) = (self.filters[0].process(l), self.filters[1].process(r));
+        self.played = self.played.wrapping_add(1);
+        if self.played % PROGRESS_FRAMES == 1 {
+            self.clip.control.progress.store(self.played, Ordering::Relaxed);
+        }
         // Mono files: the same sample to both sides, then panned by the gains.
         self.pending_right = Some(r * gr);
         Some(l * gl)
@@ -354,5 +372,23 @@ mod tests {
         assert_eq!(play(i, 1, 3, 7), want);
         // No end (0): the region runs to the end of the file.
         assert_eq!(play(f, 3, 0, 6), [0.0, 0.25, 0.5, 0.75, 1.0, 0.75]);
+    }
+
+    /// The audio thread publishes the frames it pulled on the first and every
+    /// [`PROGRESS_FRAMES`]-th, so the main thread can tell a voice the output stopped taking.
+    #[test]
+    fn pulled_frames_are_published_as_progress() {
+        let pcm = Samples::F32(Arc::new(Pcm { channels: 1, sample_rate: 100, samples: vec![0.5; 4000] }));
+        let control = VoiceControl::new(1.0, 1.0);
+        let clip = VoiceClip { data: ClipData::Decoded(pcm), control: control.clone(), speed: 1.0, delay: 0.0, looped: false, loop_start: 0, loop_end: 0 };
+        let mut source = clip.decoder();
+        assert_eq!(control.progress(), 0);
+        let mut pull = |frames: usize| source.by_ref().take(2 * frames).count();
+        pull(1);
+        assert_eq!(control.progress(), 1);
+        pull(PROGRESS_FRAMES as usize - 1);
+        assert_eq!(control.progress(), 1, "published per block, not per frame");
+        pull(1);
+        assert_eq!(control.progress(), PROGRESS_FRAMES + 1);
     }
 }

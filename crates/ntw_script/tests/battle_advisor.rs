@@ -74,3 +74,41 @@ fn the_advice_window_shows_an_advice_and_its_close_button_dismisses_it() {
     assert!(ui_battle::take_requests(&host).unwrap().contains(&BattleUiRequest::DismissAdvice));
     ui_battle::advice_dismissed(&host).expect("CurrentAdviceDismissed runs");
 }
+
+/// While an advice is shown, its window takes ESCAPE and asks to dismiss it (the advice's fade-out
+/// is PROVISIONAL, so the window may stay up); once dismissed, ESCAPE opens the escape menu again.
+#[test]
+fn escape_dismisses_a_shown_advice_then_opens_the_menu() {
+    use ntw_formats::default_keys::{Held, PATH, Shortcuts};
+    use ntw_script::ui::{FrameKeys, ShortcutMachine};
+    let dir = data_dir();
+    if !dir.join("data.pack").is_file() {
+        eprintln!("skipped: no install at {}", dir.display());
+        return;
+    }
+    let source = ScriptSource::from_install(&dir).expect("open packs");
+    let vfs = ntw_formats::pack::Vfs::open_install(&dir).unwrap();
+    let loc = Localisation::from_vfs(&vfs).unwrap();
+    let facts = FrontEndFacts { game_version: "test".into(), ..Default::default() };
+    let host = UiScriptHost::new(source, loc, facts, (1280.0, 960.0), ntw_sim::limits::GameLimits::default()).unwrap();
+    ui_battle::install(&host, ScriptSource::from_install(&dir).unwrap()).expect("battle engine functions");
+    ui_battle::set_facts(&host, &BattleHudFacts { phase: HudPhase::Conflict, speed: 1.0, ..Default::default() }).unwrap();
+    let root = ui_battle::load_hud(&host).expect("battle HUD layout");
+    assert!(ui_battle::show_persistent_panels(&host).unwrap());
+    ui_battle::show_advice(&host, &AdviceView { text: "advice".into(), ..Default::default() }, true).unwrap();
+    let mut machine = ShortcutMachine::new(Shortcuts::parse(&vfs.read(PATH).unwrap()).unwrap().mode_bindings("battle"));
+    let mut tap_escape = || {
+        for down in [&["ESCAPE"][..], &[]] {
+            let keys = FrameKeys { down, held: Held { ctrl: false, shift: false, alt: false }, time: 0.1 };
+            ui_battle::keys(&host, &mut machine, keys, &[], &mut |_, _| {}, &mut |_, _| {});
+        }
+    };
+    tap_escape();
+    assert_eq!(ui_battle::take_requests(&host).unwrap(), [BattleUiRequest::DismissAdvice]);
+    assert!(visible(&host, root, "esc_menu_battle").is_none(), "the window took ESCAPE");
+    // The engine's answer to the dismissal (`Advisor::close` → `ToHud::Dismissed`).
+    ui_battle::advice_dismissed(&host).unwrap();
+    assert!(visible(&host, root, "advice_text_panel").is_none(), "dismissed: the window is hidden");
+    tap_escape();
+    assert!(visible(&host, root, "esc_menu_battle").is_some(), "ESCAPE opens the escape menu");
+}
