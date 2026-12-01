@@ -378,6 +378,12 @@ pub fn write_class(class: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The folder `FileExtenstionAndPathForWriteClass` hands the scripts: `<base>/<folder>` with a
+/// trailing separator, since the scripts append the file name. The platform's separator: `\` on
+/// Windows, as in the original; `/` elsewhere, where a `\` would be part of the file name.
+fn write_folder(base: &Path, folder: &str) -> String {
+    format!("{}{}", base.join(folder).display(), std::path::MAIN_SEPARATOR)
+}
 /// Reads our preferences copy, or seeds it from the original's file (read only), or starts empty
 /// (every setting is then the default the game registers it with, `Preferences::get`).
 ///
@@ -463,7 +469,7 @@ pub(super) fn install_saves(lua: &Lua, inner: &Rc<Inner>, t: &Table) -> mlua::Re
     t.set("FileExtenstionAndPathForWriteClass", lua.create_function(move |_, class: String| {
         let Some((ext, folder)) = write_class(&class) else { return Ok((None, None)) };
         let base = i.facts.user_dir.as_ref().or(i.facts.original_user_dir.as_ref());
-        let dir = base.map(|d| format!("{}{}", d.join(folder).display(), std::path::MAIN_SEPARATOR));
+        let dir = base.map(|d| write_folder(d, folder));
         Ok((Some(ext.to_owned()), dir))
     })?)?;
 
@@ -1002,6 +1008,22 @@ pub(super) fn install(lua: &Lua, inner: &Rc<Inner>, t: &Table) -> mlua::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The write folder ends in the platform's separator, so `folder .. name .. ext` in the scripts
+    /// is a file inside it (`\` on Windows as in the original; a `\` on Linux would be part of the name).
+    #[test]
+    fn write_folder_ends_in_the_platform_separator() {
+        let base = Path::new("user");
+        let folder = write_folder(base, "battle_preferences");
+        assert_eq!(folder, format!("{}{}", base.join("battle_preferences").display(), std::path::MAIN_SEPARATOR));
+        let file = PathBuf::from(format!("{folder}my battle.battle_preferences"));
+        assert_eq!(file.parent(), Some(base.join("battle_preferences").as_path()));
+        if cfg!(windows) {
+            assert!(folder.ends_with('\\'));
+        } else {
+            assert!(folder.ends_with('/'));
+        }
+    }
 
     /// Only a listing entry's own picture keys are read as entry indices, so pruning the pictures
     /// past a listing's end leaves the single-save pictures and every other run-time image alone.

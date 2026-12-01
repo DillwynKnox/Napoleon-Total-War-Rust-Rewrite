@@ -6,9 +6,14 @@ the setup you need and the rules every change follows.
 
 ## 1. Set up
 
-1. **Windows and your own copy of Napoleon: Total War** from Steam. The game is read from
-   `C:\Program Files (x86)\Steam\steamapps\common\Napoleon Total War`; set `NAPOLEON_INSTALL_DIR` if
-   yours is somewhere else. That folder is only ever read, never changed.
+1. **Windows or Linux, and your own copy of Napoleon: Total War** from Steam (on Linux through
+   Proton). The game is found in every Steam library (the Windows and Linux Steam folders and the
+   libraries their `steamapps/libraryfolders.vdf` lists; `ntw_formats::install` has the list). If
+   yours is not found, set `NAPOLEON_INSTALL_DIR` to the install folder or `NTW_DATA_DIR` to its
+   `data` folder (the data lookup prefers `NTW_DATA_DIR`, the install lookup `NAPOLEON_INSTALL_DIR`),
+   and `NAPOLEON_ORIGINAL_USER_DIR` to the original's user folder
+   (`%APPDATA%\The Creative Assembly\Napoleon`, on Linux inside the game's Proton prefix). That
+   install is only ever read, never changed.
 2. **Rust** (stable, 1.95 or newer, through [rustup](https://rustup.rs)). Check the build with
    `cargo test --workspace`.
 3. **Git.**

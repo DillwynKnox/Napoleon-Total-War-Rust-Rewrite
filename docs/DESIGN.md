@@ -318,7 +318,7 @@ needs a refit later. Vanilla runs the original's 1:1 rule. Code: `ntw_sim::seam`
 **What exists now:**
 | Module | What it does |
 |---|---|
-| `config` | install path: `$NAPOLEON_INSTALL_DIR` or the default Steam folder; the game reads `<install>\data` |
+| `config` | data path through `ntw_formats::install::data_dir`: `$NTW_DATA_DIR`, else `$NAPOLEON_INSTALL_DIR/data`, else the Steam library holding the game (Windows or Linux/Proton) |
 | `data` (`DataPlugin`) | loads `GameDatabase::from_install` once at start-up into a `GameData` resource; falls back to the test fixture and says so in the HUD |
 | `GameMode` state | `FrontEnd` (default) / `CampaignLoad` / `Campaign` / `Battle`, mirroring the mode handlers (`0x00485B90`); `--battle` starts the battle slice directly (test harness) |
 | `frontend` (`FrontEndPlugin`) | the original main menu: `ntw_formats::ui_layout` layouts + `tga`/`dds` art + `.cuf` fonts + loc, run by the original UI Lua through `ntw_script::ui::UiScriptHost` (root.lua → `TransitionTo("main")`, button groups, transition maps, Quit). Notes: `analysis/frontend/` (UI_LAYOUT_FORMAT, FONT_FORMAT, FRONTEND_FLOW, UI_SCRIPTING). Harnesses: `--screenshot <png>`, `--ui-click id,...` |

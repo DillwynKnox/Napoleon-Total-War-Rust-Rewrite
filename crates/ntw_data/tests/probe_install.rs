@@ -16,7 +16,7 @@ use ntw_data::debugger::{IMAGE_BASE, PROBE_BREAKPOINTS, RETURN_PAIRS, TEXT_RANGE
 use std::path::PathBuf;
 
 fn exe() -> Option<PathBuf> {
-    let dir = std::env::var_os("NTW_INSTALL_DIR").map(PathBuf::from).unwrap_or_else(ntw_formats::install::install_dir);
+    let dir = ntw_formats::install::install_dir();
     let p = dir.join("Napoleon.exe");
     p.is_file().then_some(p)
 }
@@ -101,7 +101,7 @@ impl<'a> Pe<'a> {
 fn every_probe_breakpoint_still_sits_on_its_instruction() {
     let Some(path) = exe() else {
         panic!(
-            "Napoleon.exe not found; set NTW_INSTALL_DIR to the install folder \
+            "Napoleon.exe not found; set NAPOLEON_INSTALL_DIR to the install folder \
              (the Steam default was tried)"
         );
     };
@@ -164,7 +164,7 @@ fn every_probe_breakpoint_still_sits_on_its_instruction() {
 #[ignore = "needs the player's install"]
 fn the_cost_slots_value_and_minus_one_returns_match_the_recorded_instructions() {
     let Some(path) = exe() else {
-        panic!("Napoleon.exe not found; set NTW_INSTALL_DIR to the install folder");
+        panic!("Napoleon.exe not found; set NAPOLEON_INSTALL_DIR to the install folder");
     };
     let bytes = std::fs::read(&path).expect("read Napoleon.exe (read-only)");
     let pe = Pe::parse(&bytes);
@@ -181,7 +181,7 @@ fn the_module_offset_is_recomputable_from_the_file() {
     // `IMAGE_BASE` is what makes `Napoleon+0x...` work under ASLR, so it must be the
     // module's real preferred base.
     let Some(path) = exe() else {
-        panic!("Napoleon.exe not found; set NTW_INSTALL_DIR to the install folder");
+        panic!("Napoleon.exe not found; set NAPOLEON_INSTALL_DIR to the install folder");
     };
     let bytes = std::fs::read(&path).expect("read Napoleon.exe (read-only)");
     let image_base = Pe::parse(&bytes).image_base;

@@ -3,15 +3,28 @@
 //! One place for these lookups: the game, the examples and the install tests all call it, so a
 //! platform or Steam-library rule is written once.
 //!
-//! * **Windows:** the default Steam folder `C:\Program Files (x86)\Steam`, plus every library listed
-//!   in its `steamapps\libraryfolders.vdf`. The original's user folder is `%APPDATA%\The Creative
-//!   Assembly\Napoleon`.
+//! * **Windows:** the Steam folders `C:\Program Files (x86)\Steam` and `C:\Program Files\Steam`,
+//!   plus every library listed in their `steamapps\libraryfolders.vdf`. The original's user folder
+//!   is `%APPDATA%\The Creative Assembly\Napoleon`.
 //! * **Linux:** the game is the Windows build run through Proton. The Steam roots searched are
 //!   `$XDG_DATA_HOME/Steam` (`~/.local/share/Steam`), `~/.steam/steam`, `~/.steam/root`, the
 //!   Flatpak and Snap Steam folders, plus every library their `libraryfolders.vdf` lists. The
 //!   original's user folder is inside the game's Proton prefix
 //!   (`<library>/steamapps/compatdata/<app id>/pfx/drive_c/users/steamuser/AppData/Roaming`),
 //!   unless `APPDATA` is set (running under plain Wine).
+//! * **macOS:** `~/Library/Application Support/Steam` and the libraries it lists, searched like
+//!   the Linux roots.
+//!
+//! The environment overrides, each lookup preferring its own variable:
+//!
+//! | Lookup | 1st | 2nd | 3rd |
+//! |---|---|---|---|
+//! | [`data_dir`] | `$NTW_DATA_DIR` | `$NAPOLEON_INSTALL_DIR/data` | the Steam search's `data` |
+//! | [`install_dir`] | `$NAPOLEON_INSTALL_DIR` | the parent of `$NTW_DATA_DIR` | the Steam search |
+//! | [`original_user_dir`] | `$NAPOLEON_ORIGINAL_USER_DIR` | `%APPDATA%\...` | the Proton prefix |
+//!
+//! When the search finds nothing, the platform's default Steam location is used (which may not
+//! exist; readers report the missing files) and a warning says so once.
 //!
 //! Everything here only reads.
 
@@ -31,7 +44,6 @@ pub const STEAM_APP_ID: u32 = 34030;
 /// The default Windows install, used when no Steam library holds the game.
 pub const WINDOWS_DEFAULT_INSTALL_DIR: &str = r"C:\Program Files (x86)\Steam\steamapps\common\Napoleon Total War";
 
-
 /// The environment overrides, read on each call (cheap); only the Steam search is cached.
 struct Overrides {
     install: Option<PathBuf>,
@@ -43,8 +55,7 @@ impl Overrides {
         Self { install: env_path(INSTALL_DIR_ENV), data: env_path(DATA_DIR_ENV) }
     }
 
-    /// One precedence for every lookup: `$NAPOLEON_INSTALL_DIR`, then `$NTW_DATA_DIR` (its
-    /// parent is the install), then the Steam search.
+    /// `$NAPOLEON_INSTALL_DIR`, else the parent of `$NTW_DATA_DIR`, else the Steam search.
     fn install_dir(&self, found: impl FnOnce() -> PathBuf) -> PathBuf {
         if let Some(dir) = &self.install {
             return dir.clone();
@@ -55,10 +66,12 @@ impl Overrides {
         }
     }
 
+    /// `$NTW_DATA_DIR` (the more specific variable wins), else `$NAPOLEON_INSTALL_DIR/data`, else
+    /// `data` in the Steam search's install.
     fn data_dir(&self, found: impl FnOnce() -> PathBuf) -> PathBuf {
-        match (&self.install, &self.data) {
-            (Some(install), _) => install.join("data"),
-            (None, Some(data)) => data.clone(),
+        match (&self.data, &self.install) {
+            (Some(data), _) => data.clone(),
+            (None, Some(install)) => install.join("data"),
             (None, None) => found().join("data"),
         }
     }
@@ -71,8 +84,9 @@ pub fn install_dir() -> PathBuf {
     Overrides::from_env().install_dir(found_install_dir)
 }
 
-/// The original's `data` folder: `$NAPOLEON_INSTALL_DIR/data` if set, else `$NTW_DATA_DIR` if
-/// set, else `data` in the Steam search's install (the same precedence as [`install_dir`]).
+/// The original's `data` folder: `$NTW_DATA_DIR` if set, else `$NAPOLEON_INSTALL_DIR/data` if
+/// set, else `data` in the Steam search's install. Each lookup prefers its own variable, so with
+/// both set this need not be `install_dir()/data`.
 pub fn data_dir() -> PathBuf {
     Overrides::from_env().data_dir(found_install_dir)
 }
@@ -81,11 +95,16 @@ pub fn data_dir() -> PathBuf {
 /// `$NAPOLEON_ORIGINAL_USER_DIR` if set, else `%APPDATA%\The Creative Assembly\Napoleon`, else
 /// (Linux) the same folder inside the game's Proton prefix. `None` when none can be named.
 pub fn original_user_dir() -> Option<PathBuf> {
-    if let Some(dir) = env_path(ORIGINAL_USER_DIR_ENV) {
-        return Some(dir);
+    user_dir_from(env_path(ORIGINAL_USER_DIR_ENV), env_path("APPDATA"), proton_prefix)
+}
+
+/// [`original_user_dir`] from its inputs: the override, `%APPDATA%`, and the Proton prefix (asked
+/// only when neither is set).
+fn user_dir_from(over: Option<PathBuf>, appdata: Option<PathBuf>, prefix: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    if over.is_some() {
+        return over;
     }
-    let roaming = env_path("APPDATA")
-        .or_else(|| proton_prefix().map(|p| p.join("drive_c/users/steamuser/AppData/Roaming")))?;
+    let roaming = appdata.or_else(|| prefix().map(|p| p.join("drive_c/users/steamuser/AppData/Roaming")))?;
     Some(roaming.join("The Creative Assembly").join("Napoleon"))
 }
 
@@ -96,14 +115,15 @@ pub fn proton_prefix() -> Option<PathBuf> {
     if cfg!(windows) {
         return None;
     }
+    prefix_in(&install_dir(), &steam_search().libraries)
+}
+
+/// The first existing Proton prefix: in the library holding `install`
+/// (`<library>/steamapps/common/<folder>`), else in each of `libraries` in order.
+fn prefix_in(install: &Path, libraries: &[PathBuf]) -> Option<PathBuf> {
     let compat = |lib: &Path| lib.join("steamapps/compatdata").join(STEAM_APP_ID.to_string()).join("pfx");
-    // `<library>/steamapps/common/<folder>` → `<library>`.
-    let install = install_dir();
-    let own_library = install.parent().and_then(Path::parent).and_then(Path::parent).map(compat);
-    own_library
-        .into_iter()
-        .chain(steam_search().libraries.iter().map(|l| compat(l)))
-        .find(|p| p.is_dir())
+    let own_library = install.ancestors().nth(3).map(compat);
+    own_library.into_iter().chain(libraries.iter().map(|l| compat(l))).find(|p| p.is_dir())
 }
 
 /// The Steam search's result, taken once per process (the Steam libraries do not move while the
@@ -116,7 +136,7 @@ struct SteamSearch {
 fn steam_search() -> &'static SteamSearch {
     static SEARCH: std::sync::OnceLock<SteamSearch> = std::sync::OnceLock::new();
     SEARCH.get_or_init(|| {
-        let libraries = steam_libraries();
+        let libraries = steam_libraries(&steam_roots());
         let install = libraries
             .iter()
             .map(|lib| lib.join("steamapps").join("common").join(STEAM_FOLDER))
@@ -125,8 +145,32 @@ fn steam_search() -> &'static SteamSearch {
     })
 }
 
+/// The search's install, else the platform's default location, with a warning (once) naming
+/// what was searched and the override to set.
 fn found_install_dir() -> PathBuf {
-    steam_search().install.clone().unwrap_or_else(default_install_dir)
+    let search = steam_search();
+    if let Some(dir) = &search.install {
+        return dir.clone();
+    }
+    let dir = default_install_dir();
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        let searched = if search.libraries.is_empty() {
+            if !cfg!(windows) && env_path("HOME").is_none() {
+                "no Steam folder ($HOME is not set)".to_owned()
+            } else {
+                "no Steam folder found".to_owned()
+            }
+        } else {
+            search.libraries.iter().map(|l| l.display().to_string()).collect::<Vec<_>>().join(", ")
+        };
+        log::warn!(
+            "No Steam library holds {STEAM_FOLDER} (searched: {searched}); trying {}. Set {INSTALL_DIR_ENV} \
+             to the install folder (or {DATA_DIR_ENV} to its data folder).",
+            dir.display()
+        );
+    });
+    dir
 }
 
 fn default_install_dir() -> PathBuf {
@@ -160,14 +204,25 @@ fn steam_roots() -> Vec<PathBuf> {
 /// Every Steam library: each existing root and the libraries its `libraryfolders.vdf` lists,
 /// without duplicates (the `~/.steam` links usually point at the same folder). Off Windows the
 /// links are resolved to compare them; on Windows the paths stay as written (`canonicalize`
-/// would turn them into `\\?\` verbatim paths).
-fn steam_libraries() -> Vec<PathBuf> {
+/// would turn them into `\\?\` verbatim paths). Runs once per process (in [`steam_search`]), so
+/// its warnings are logged once.
+fn steam_libraries(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut libs: Vec<PathBuf> = Vec::new();
-    for root in steam_roots().into_iter().filter(|r| r.is_dir()) {
-        // A missing or unreadable list just means no extra libraries.
+    for root in roots.iter().filter(|r| r.is_dir()) {
         let vdf = root.join("steamapps").join("libraryfolders.vdf");
-        let listed = std::fs::read_to_string(&vdf).map(|t| library_paths(&t)).unwrap_or_default();
-        for lib in std::iter::once(root).chain(listed) {
+        let listed = match std::fs::read_to_string(&vdf) {
+            Ok(text) => library_paths(&text),
+            // A Steam folder without the list (an old or never-used client) has no extra libraries.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                log::debug!("{}: not there; no extra Steam libraries listed", vdf.display());
+                Vec::new()
+            }
+            Err(e) => {
+                log::warn!("{}: {e}; the Steam libraries it lists are not searched", vdf.display());
+                Vec::new()
+            }
+        };
+        for lib in std::iter::once(root.clone()).chain(listed) {
             let lib = if cfg!(windows) { lib } else { lib.canonicalize().unwrap_or(lib) };
             if !libs.contains(&lib) {
                 libs.push(lib);
@@ -261,20 +316,104 @@ mod tests {
         assert_eq!(wine_reg_dword(reg, r"software\the creative assembly\napoleon", "NAP_UNLOCK"), Some(4), "names without case");
     }
 
-    /// One precedence for install and data folder: `NAPOLEON_INSTALL_DIR`, `NTW_DATA_DIR`, search.
+    /// Each lookup prefers its own variable: `NTW_DATA_DIR` for the data folder,
+    /// `NAPOLEON_INSTALL_DIR` for the install; the other one is the fallback, then the search.
     #[test]
-    fn install_and_data_folders_follow_one_precedence() {
+    fn install_and_data_folders_prefer_their_own_variable() {
         let found = || PathBuf::from("/steam/common/ntw");
         let p = |s: &str| Some(PathBuf::from(s));
         let both = Overrides { install: p("/a"), data: p("/b/data") };
         assert_eq!(both.install_dir(found), PathBuf::from("/a"));
-        assert_eq!(both.data_dir(found), PathBuf::from("/a/data"), "the install override wins for data too");
+        assert_eq!(both.data_dir(found), PathBuf::from("/b/data"), "NTW_DATA_DIR wins for data");
         let data_only = Overrides { install: None, data: p("/b/data") };
         assert_eq!(data_only.install_dir(found), PathBuf::from("/b"));
         assert_eq!(data_only.data_dir(found), PathBuf::from("/b/data"));
+        let install_only = Overrides { install: p("/a"), data: None };
+        assert_eq!(install_only.install_dir(found), PathBuf::from("/a"));
+        assert_eq!(install_only.data_dir(found), PathBuf::from("/a/data"));
         let none = Overrides { install: None, data: None };
         assert_eq!(none.install_dir(found), found());
         assert_eq!(none.data_dir(found), found().join("data"));
+    }
+
+    /// A fresh, empty folder for one test.
+    fn temp_dir(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ntw_install_{test}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The path as `steam_libraries` compares it (links resolved off Windows).
+    fn as_compared(p: &Path) -> PathBuf {
+        if cfg!(windows) { p.to_path_buf() } else { p.canonicalize().unwrap() }
+    }
+
+    /// The roots and the libraries their `libraryfolders.vdf` lists merge in order, each library
+    /// once (a root listing itself, a library listed twice or by two roots); a root that is not
+    /// there adds nothing.
+    #[test]
+    fn steam_libraries_merge_roots_and_lists_without_duplicates() {
+        let base = temp_dir("libraries");
+        let (root_a, root_b, lib_c) = (base.join("a"), base.join("b"), base.join("c"));
+        for dir in [&root_a, &root_b, &lib_c] {
+            std::fs::create_dir_all(dir.join("steamapps")).unwrap();
+        }
+        let vdf = |libs: &[&Path]| {
+            let mut text = String::from("\"libraryfolders\"\n{\n");
+            for (i, lib) in libs.iter().enumerate() {
+                let escaped = lib.display().to_string().replace('\\', r"\\");
+                text += &format!("\t\"{i}\"\n\t{{\n\t\t\"path\"\t\t\"{escaped}\"\n\t}}\n");
+            }
+            text + "}\n"
+        };
+        std::fs::write(root_a.join("steamapps/libraryfolders.vdf"), vdf(&[&root_a, &lib_c, &lib_c])).unwrap();
+        std::fs::write(root_b.join("steamapps/libraryfolders.vdf"), vdf(&[&lib_c, &root_a])).unwrap();
+        let roots = [root_a.clone(), base.join("missing"), root_b.clone()];
+        let want: Vec<PathBuf> = [&root_a, &lib_c, &root_b].iter().map(|p| as_compared(p)).collect();
+        assert_eq!(steam_libraries(&roots), want);
+        // `~/.steam/steam` is usually a link to the root it names: the same library.
+        #[cfg(unix)]
+        {
+            let link = base.join("link");
+            std::os::unix::fs::symlink(&root_a, &link).unwrap();
+            assert_eq!(steam_libraries(&[root_a.clone(), link]), vec![as_compared(&root_a), as_compared(&lib_c)]);
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The Proton prefix in the install's own library comes first; an install outside every
+    /// library takes the first library that has one; none without a prefix.
+    #[test]
+    fn proton_prefix_prefers_the_install_library() {
+        let base = temp_dir("prefix");
+        let pfx = |lib: &Path| lib.join("steamapps/compatdata/34030/pfx");
+        let (own, other, empty) = (base.join("own"), base.join("other"), base.join("empty"));
+        let install = own.join("steamapps/common").join(STEAM_FOLDER);
+        for dir in [pfx(&own), pfx(&other), install.clone(), empty.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        assert_eq!(prefix_in(&install, &[empty.clone(), other.clone(), own.clone()]), Some(pfx(&own)));
+        let elsewhere = base.join("elsewhere").join(STEAM_FOLDER);
+        assert_eq!(prefix_in(&elsewhere, &[empty.clone(), other.clone(), own.clone()]), Some(pfx(&other)));
+        assert_eq!(prefix_in(&elsewhere, std::slice::from_ref(&empty)), None);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// `NAPOLEON_ORIGINAL_USER_DIR` as it is, else `The Creative Assembly/Napoleon` under
+    /// `%APPDATA%`, else under the Proton prefix's Roaming folder (asked only then), else none.
+    #[test]
+    fn original_user_dir_precedence() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        let no_prefix = || -> Option<PathBuf> { panic!("the prefix is not asked when an earlier source is set") };
+        let napoleon = |roaming: &str| Path::new(roaming).join("The Creative Assembly").join("Napoleon");
+        assert_eq!(user_dir_from(p("/own"), p("/appdata"), no_prefix), p("/own"));
+        assert_eq!(user_dir_from(None, p("/appdata"), no_prefix), Some(napoleon("/appdata")));
+        assert_eq!(
+            user_dir_from(None, None, || p("/pfx")),
+            Some(napoleon("/pfx/drive_c/users/steamuser/AppData/Roaming"))
+        );
+        assert_eq!(user_dir_from(None, None, || None), None);
     }
 
     #[test]

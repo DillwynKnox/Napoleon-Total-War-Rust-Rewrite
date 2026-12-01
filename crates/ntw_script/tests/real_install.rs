@@ -4,6 +4,8 @@
 //! See the log with `cargo test -p ntw_script --test real_install -- --nocapture`.
 
 mod common;
+#[path = "../../ntw_campaign/tests/common/mod.rs"]
+mod campaign_common;
 
 use std::path::PathBuf;
 
@@ -123,9 +125,7 @@ fn eur_napoleon_turn_loop_with_the_real_startpos() {
 #[test]
 fn spa_napoleon_load_books_the_saved_boosts_again_at_model_created() {
     let dir = data_dir();
-    let ev = std::env::var_os("NTW_EVIDENCE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default().join("Documents").join("ntw-evidence").join("saves"));
+    let ev = campaign_common::evidence_dir();
     let save = ev.join("orig_fr_t1.save");
     if !dir.join("campaigns").join("spa_napoleon").join("scripting.lua").is_file() || !save.is_file() {
         eprintln!("skipped: no install at {} or no {}", dir.display(), save.display());

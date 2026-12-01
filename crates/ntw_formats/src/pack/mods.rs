@@ -245,10 +245,20 @@ pub fn default_user_script_path() -> Option<PathBuf> {
     Some(crate::install::original_user_dir()?.join("scripts").join(USER_SCRIPT_NAME))
 }
 
-/// A file or folder named in `user.script.txt`, found the way the original finds it on Windows:
-/// an absolute path as it is, else under `base`, with `\` or `/` and any letter case (on Linux
-/// through [`crate::install::find_case_insensitive`]). `None` if it is not there.
+/// A file or folder named in `user.script.txt`, found the way the original finds it on Windows.
+/// `None` if it is not there.
+///
+/// * **Windows:** `base` joined with the name, `/` read as `\`, as before the cross-platform
+///   lookup. A rooted name (`\mods`) or one with a drive (`D:mods`, `D:\mods`) keeps the Windows
+///   meaning: `\mods` is the root of `base`'s drive, not a folder under `base`. The file system
+///   ignores letter case itself.
+/// * **Elsewhere:** an absolute path as it is, else under `base`, with `\` or `/` and any letter
+///   case ([`crate::install::find_case_insensitive`]).
 fn find_script_path(base: &Path, name: &str) -> Option<PathBuf> {
+    if cfg!(windows) {
+        let p = base.join(name.replace('/', "\\"));
+        return p.exists().then_some(p);
+    }
     let as_is = Path::new(name);
     if as_is.is_absolute() {
         return as_is.exists().then(|| as_is.to_path_buf());
@@ -1228,6 +1238,34 @@ mod tests {
         assert_eq!(vfs.read("y.txt").unwrap(), b"extra mod");
         assert_eq!(vfs.read("only_loose.txt").unwrap(), b"only loose", "data\\ is searched first");
         assert_eq!(vfs.read("extra_loose.txt").unwrap(), b"extra loose");
+    }
+
+    /// An add_working_directory line written with `\` and another letter case finds the folder on
+    /// every platform, as the original does on Windows.
+    #[test]
+    fn working_directory_with_backslashes_and_any_case() {
+        let data = fake_install("mods_workdir_case");
+        let extra = data.parent().unwrap().join("Extra").join("Inner");
+        std::fs::create_dir_all(&extra).unwrap();
+        std::fs::write(extra.join("extra_mod.pack"), build_pack(3, &[("y.txt", b"extra mod")])).unwrap();
+        let (vfs, report) =
+            Vfs::open_with_mods(&data, &opts("add_working_directory \"extra\\INNER\"\nmod extra_mod.pack")).unwrap();
+        assert_eq!(vfs.read("y.txt").unwrap(), b"extra mod");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    /// On Windows a rooted script path (`\Windows`) is the root of `base`'s drive, as `root.join`
+    /// gave before the cross-platform lookup, not a folder under `base`.
+    #[cfg(windows)]
+    #[test]
+    fn rooted_script_path_is_the_drive_root_on_windows() {
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let drive_root = windows.ancestors().last().unwrap();
+        let rel = windows.strip_prefix(drive_root).unwrap().to_str().unwrap().to_owned();
+        let base = windows.join("System32");
+        assert_eq!(find_script_path(&base, &format!(r"\{rel}")), Some(windows.clone()));
+        assert_eq!(find_script_path(&base, &format!("/{rel}")), Some(windows.clone()), "`/` read as `\\`");
+        assert_eq!(find_script_path(&base, r"\no_such_folder_ntw"), None);
     }
 
     /// add_working_directory's optional bool (0x0105C780): 0 and 1 give the same folder (with 0 and

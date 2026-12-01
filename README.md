@@ -65,8 +65,8 @@ An item counts as done only when none of its code carries an `INFERRED`, `PROVIS
 
 ## Requirements
 
-- **Windows.**
-- **Napoleon: Total War** from Steam. It is read from `C:\Program Files (x86)\Steam\steamapps\common\Napoleon Total War`; set `NAPOLEON_INSTALL_DIR` if yours is somewhere else.
+- **Windows, or Linux** (the original installed through Steam with Proton; Bevy also needs the ALSA and udev development packages).
+- **Napoleon: Total War** from Steam. It is found in every Steam library: `C:\Program Files (x86)\Steam` and `C:\Program Files\Steam` on Windows, `~/.local/share/Steam`, `~/.steam` and the Flatpak and Snap Steam folders on Linux, plus the libraries each lists in `steamapps/libraryfolders.vdf`. The original's user folder (saves, `user.script.txt`) is `%APPDATA%\The Creative Assembly\Napoleon`, on Linux the same folder inside the game's Proton prefix. Environment variables override the search, each lookup preferring its own: the `data` folder is `NTW_DATA_DIR`, else `NAPOLEON_INSTALL_DIR/data`; the install is `NAPOLEON_INSTALL_DIR`, else the parent of `NTW_DATA_DIR`; the user folder is `NAPOLEON_ORIGINAL_USER_DIR`. The install is only ever read.
 - **Rust** stable, 1.95 or newer, installed through [rustup](https://rustup.rs).
 
 For reverse-engineering work, which is most of the backlog, you also need this setup (step by step in [`CONTRIBUTING.md`](CONTRIBUTING.md)):
